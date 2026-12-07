@@ -12,6 +12,14 @@ export const HELPER_PATH = path
   .join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "active-window")
   .replace(/app\.asar([\\/])/, "app.asar.unpacked$1");
 
+/**
+ * Minimum time between helper restarts caused by a missing permission. macOS can cache permission
+ * state inside a running process, so a permission granted while the helper runs may only take effect
+ * in a new process. Restarting at most this often keeps that working without spawning a process per
+ * query, which is what leaks WindowServer ports.
+ */
+export const PERMISSION_RESTART_INTERVAL_MS = 30_000;
+
 type Options = {
   accessibilityPermission: boolean;
   screenRecordingPermission: boolean;
@@ -36,8 +44,16 @@ export class MacOSActiveWindowHelper {
   private buffer = "";
   private pending: PendingRequest | undefined;
   private spawnFailed = false;
+  private lastPermissionRestart = 0;
 
-  constructor(private readonly options: Options) {}
+  /**
+   * @param options Same permission and timeout options as get-windows' activeWindow().
+   * @param binaryPath Helper executable; overridable for tests.
+   */
+  constructor(
+    private readonly options: Options,
+    private readonly binaryPath: string = HELPER_PATH
+  ) {}
 
   static isAvailable(): boolean {
     return process.platform === "darwin" && existsSync(HELPER_PATH);
@@ -73,6 +89,11 @@ export class MacOSActiveWindowHelper {
 
     const result = JSON.parse(line);
     if (result && typeof result.error === "string") {
+      const now = Date.now();
+      if (now - this.lastPermissionRestart >= PERMISSION_RESTART_INTERVAL_MS) {
+        this.lastPermissionRestart = now;
+        this.kill();
+      }
       throw new Error(result.error);
     }
     return result ?? undefined;
@@ -92,12 +113,15 @@ export class MacOSActiveWindowHelper {
     if (!this.options.accessibilityPermission) args.push("--no-accessibility-permission");
     if (!this.options.screenRecordingPermission) args.push("--no-screen-recording-permission");
 
-    const child = spawn(HELPER_PATH, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(this.binaryPath, args, { stdio: ["pipe", "pipe", "pipe"] });
     this.child = child;
     this.buffer = "";
 
     child.stdout.setEncoding("utf8");
+    // Events from a helper that was already replaced (killed after a timeout or permission error)
+    // must not settle the request sent to its successor.
     child.stdout.on("data", (chunk: string) => {
+      if (this.child !== child) return;
       this.buffer += chunk;
       let newline: number;
       while ((newline = this.buffer.indexOf("\n")) !== -1) {
@@ -110,12 +134,14 @@ export class MacOSActiveWindowHelper {
     // Writing to a helper that just exited emits EPIPE here; the exit handler reports it.
     child.stdin.on("error", () => undefined);
     child.on("error", (error) => {
-      if (this.child === child) this.child = undefined;
+      if (this.child !== child) return;
+      this.child = undefined;
       if (!child.pid) this.spawnFailed = true;
       this.settle(error);
     });
     child.on("exit", (code, signal) => {
-      if (this.child === child) this.child = undefined;
+      if (this.child !== child) return;
+      this.child = undefined;
       this.settle(new Error(`Active window helper exited (code ${code}, signal ${signal})`));
     });
 

@@ -57,3 +57,55 @@ withHelper("stop() ends the helper process", async () => {
   await new Promise((resolve) => setTimeout(resolve, 200));
   expect(() => process.kill(pid, 0)).toThrow();
 });
+
+// The tests below use small shell scripts as fake helpers, so they run without the Swift build or
+// any macOS permission.
+const onUnix = process.platform === "win32" ? test.skip : test;
+
+async function fakeHelper(body: string): Promise<string> {
+  const { mkdtemp, writeFile, chmod } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const dir = await mkdtemp(path.join(tmpdir(), "fake-active-window-"));
+  const file = path.join(dir, "active-window");
+  await writeFile(file, `#!/bin/sh\n${body}\n`);
+  await chmod(file, 0o755);
+  return file;
+}
+
+onUnix("restarts the helper after it dies", async () => {
+  // Answers one request, then exits, like a crash.
+  const helper = new MacOSActiveWindowHelper(options, await fakeHelper("read line; echo null"));
+  try {
+    await expect(helper.activeWindow()).resolves.toBeUndefined();
+    const firstPid = helper.pid;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(helper.pid).toBeUndefined();
+    await expect(helper.activeWindow()).resolves.toBeUndefined();
+    expect(helper.pid).not.toBe(firstPid);
+  } finally {
+    helper.stop();
+  }
+});
+
+onUnix("restarts at most once per interval when a permission is missing", async () => {
+  const helper = new MacOSActiveWindowHelper(
+    options,
+    await fakeHelper(`while read line; do echo '{"error":"missing permission"}'; done`)
+  );
+  try {
+    await expect(helper.activeWindow()).rejects.toThrow("missing permission");
+    // The first permission error replaces the helper, so a new grant can take effect.
+    expect(helper.pid).toBeUndefined();
+    await expect(helper.activeWindow()).rejects.toThrow("missing permission");
+    const pid = helper.pid;
+    expect(pid).toBeDefined();
+    // Within the interval, later errors keep the same process instead of spawning one per query.
+    for (let i = 0; i < 5; i++) {
+      await expect(helper.activeWindow()).rejects.toThrow("missing permission");
+    }
+    expect(helper.pid).toBe(pid);
+  } finally {
+    helper.stop();
+  }
+});
