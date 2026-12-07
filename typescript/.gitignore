@@ -36,3 +36,6 @@ Thumbs.db
 
 # Ignore built ts files
 dist/**/*
+
+# Built macOS active window helper (scripts/build-macos-helper.mjs)
+bin/

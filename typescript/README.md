@@ -34,6 +34,8 @@ tracker.start();
 
 The url field on the ActiveWindow class is currently only supported on MacOS.
 
+On macOS, the tracker queries a long-lived helper process (`native/macos/active-window.swift`) instead of spawning get-windows on every check. On recent macOS versions, WindowServer leaks a mach port for every short-lived process that lists windows. Polling get-windows every second leaks thousands of ports per hour, until the kernel kills WindowServer and logs the user out. `npm run build` compiles the helper to `bin/active-window`, which needs the Xcode command line tools (`xcode-select --install`). If the helper is missing, the tracker falls back to get-windows. If you package the tracker in an Electron app with asar, unpack `bin/**` (`asarUnpack`), because it is spawned as a child process.
+
 ## Known Issues
 
 ## Thanks
