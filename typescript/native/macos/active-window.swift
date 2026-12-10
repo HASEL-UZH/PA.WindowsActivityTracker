@@ -163,8 +163,17 @@ func jsonLine(_ value: Any) -> String {
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
-while readLine() != nil {
-	let line = autoreleasepool { jsonLine(activeWindow()) }
-	print(line)
-	fflush(stdout)
+// NSWorkspace only updates frontmostApplication while the main run loop runs. A helper that just
+// blocks on stdin keeps reporting whichever app was frontmost when it started. So stdin is read on a
+// background thread, and each query runs on the main thread, which keeps the run loop going. This
+// also runs the AppleScript URL lookup on the main thread, as NSAppleScript expects.
+Thread.detachNewThread {
+	while readLine() != nil {
+		let line = DispatchQueue.main.sync { autoreleasepool { jsonLine(activeWindow()) } }
+		print(line)
+		fflush(stdout)
+	}
+	exit(0)
 }
+
+RunLoop.main.run()

@@ -109,3 +109,35 @@ onUnix("restarts at most once per interval when a permission is missing", async 
     helper.stop();
   }
 });
+
+// Switches the foreground app, so it only runs when asked for:
+// PA_TEST_SWITCH_APPS=1 npx jest -t "follows app switches"
+const withAppSwitching =
+  MacOSActiveWindowHelper.isAvailable() && process.env.PA_TEST_SWITCH_APPS ? test : test.skip;
+
+withAppSwitching(
+  "follows app switches within one helper process",
+  async () => {
+    const { execFileSync } = await import("node:child_process");
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const helper = new MacOSActiveWindowHelper(options);
+    try {
+      const before = await helper.activeWindow();
+      const pid = helper.pid;
+      execFileSync("open", ["-a", "Finder"]);
+      await sleep(1500);
+      const during = await helper.activeWindow();
+      if (before?.owner.path) execFileSync("open", ["-a", before.owner.path]);
+      await sleep(1500);
+      const after = await helper.activeWindow();
+
+      // A helper without a running main run loop kept reporting the first app forever.
+      expect(helper.pid).toBe(pid);
+      expect(during?.owner.bundleId).toBe("com.apple.finder");
+      expect(after?.owner.bundleId).toBe(before?.owner.bundleId);
+    } finally {
+      helper.stop();
+    }
+  },
+  15_000
+);
