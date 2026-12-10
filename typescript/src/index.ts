@@ -4,6 +4,7 @@ import determineActivity from "./determineActivity.js";
 import {determineWindowTitle} from "./determineWindowTitle.js";
 import {determineArtifactName} from "./determineArtifactName.js";
 import {activeWindow} from "get-windows";
+import {MacOSActiveWindowHelper} from "./MacOSActiveWindowHelper.js";
 
 const ACTIVE_WINDOW_TIMEOUT_MS = 5000;
 
@@ -17,6 +18,7 @@ export class WindowsActivityTracker implements ITracker {
   isRunning = false;
   private ref: NodeJS.Timeout | undefined;
   private _generation = 0;
+  private _macOSHelper: MacOSActiveWindowHelper | undefined;
 
   onWindowChange: (activeWind: ActiveWindow) => void;
   checkingForWindowChangeInterval: number;
@@ -51,16 +53,24 @@ export class WindowsActivityTracker implements ITracker {
     }
 
     const gen = ++this._generation;
+    const windowOptions = {
+      accessibilityPermission: this.accessibilityPermission,
+      screenRecordingPermission: this.screenRecordingPermission,
+      timeout: ACTIVE_WINDOW_TIMEOUT_MS,
+    };
+    // On macOS, query one long-lived helper process instead of spawning get-windows every interval:
+    // each short-lived process leaks a WindowServer mach port, which eventually crashes WindowServer.
+    const macOSHelper = MacOSActiveWindowHelper.isAvailable()
+      ? new MacOSActiveWindowHelper(windowOptions)
+      : undefined;
+    this._macOSHelper = macOSHelper;
 
     const pollActiveWindow = () => {
       this.ref = setTimeout(async () => {
         try {
-          const windowOptions = {
-            accessibilityPermission: this.accessibilityPermission,
-            screenRecordingPermission: this.screenRecordingPermission,
-            timeout: ACTIVE_WINDOW_TIMEOUT_MS,
-          };
-          const res = await activeWindow(windowOptions);
+          const res = macOSHelper?.isUsable
+            ? await macOSHelper.activeWindow()
+            : await activeWindow(windowOptions);
           const url = res?.platform === "macos" ? res.url : undefined;
           const window = {
             ts: new Date(),
@@ -104,6 +114,8 @@ export class WindowsActivityTracker implements ITracker {
   }
   stop(): void {
     if (this.ref) clearTimeout(this.ref);
+    this._macOSHelper?.stop();
+    this._macOSHelper = undefined;
     this.isRunning = false;
   }
 }

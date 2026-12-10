@@ -13,10 +13,11 @@
   "exports": "./dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
-    "dist/**/*"
+    "dist/**/*",
+    "bin/**/*"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/build-macos-helper.mjs",
     "start": "npm run build && node dist/index.js",
     "test": "node --experimental-vm-modules node_modules/jest-cli/bin/jest.js --config jest.config.json",
     "prepare": "npm run build",
